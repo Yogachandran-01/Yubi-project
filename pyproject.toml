@@ -1,0 +1,17 @@
+[project]
+name = "bondengine"
+version = "1.0.0"
+description = "High-precision, deterministic, high-throughput bond pricing engine"
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy==2.5.4"]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0", "hypothesis==6.170.29"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q -p no:cacheprovider"
