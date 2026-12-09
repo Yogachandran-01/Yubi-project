@@ -1,4 +1,4 @@
-# Yubi Challenge – Problem 1: High-Precision Bond Pricing Engine
+# High-Precision Bond Pricing Engine
 
 Deterministic, high-throughput pricing for fixed-rate and zero-coupon bonds: day-count conventions, business-day
 adjustment, end-of-month and stub handling, clean/dirty price, accrued interest, YTM, duration, convexity, DV01,
