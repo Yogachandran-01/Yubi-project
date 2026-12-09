@@ -1,0 +1,2 @@
+# Only needed to REGENERATE data/golden_quantlib.csv. Not needed to run, test or build the Docker image.
+QuantLib==1.44

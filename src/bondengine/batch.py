@@ -13,7 +13,7 @@ from .compiled import CompiledBond
 @dataclass(frozen=True)
 class BondBatch:
     cf: np.ndarray          # (B, K) zero padded, sorted by cash-flow count
-    e: np.ndarray           # (B, K) discount exponents w + j (precomputed once, reused per scenario)
+    e: np.ndarray           # (B, K) per-cash-flow discount exponents (precomputed once, reused per scenario)
     n: np.ndarray           # (B,) number of real cash flows
     w: np.ndarray
     freq: np.ndarray
@@ -35,8 +35,12 @@ class BondBatch:
         for r, i in enumerate(order):
             cf[r, : lens[i]] = bonds[i].cf
         pick = lambda attr: np.array([getattr(bonds[i], attr) for i in order], dtype=float)
-        w = pick("w")
-        return cls(cf=cf, e=w[:, None] + np.arange(K)[None, :], n=lens[order], w=w,
+        e = np.empty((len(bonds), K))
+        for r, i in enumerate(order):                 # pad exponents increasing; padded cf are 0
+            n_i = lens[i]
+            e[r, :n_i] = bonds[i].e
+            e[r, n_i:] = bonds[i].e[-1] + np.arange(1, K - n_i + 1)
+        return cls(cf=cf, e=e, n=lens[order], w=e[:, 0].copy(),
                    freq=pick("freq"), ai=pick("ai"), rate=pick("coupon_rate"), order=order)
 
     def unsort(self, a: np.ndarray) -> np.ndarray:

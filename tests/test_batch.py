@@ -83,3 +83,14 @@ def test_solver_extreme_prices_and_errors(universe):
         B.solve_ytm_batch(batch, np.full(len(cbs), -1000.0))
     with pytest.raises(ValueError):
         B.BondBatch.from_compiled([])
+
+
+def test_batch_matches_scalar_in_daycount_mode():
+    cbs = [compile_bond(t, SETTLE, discounting="daycount") for t in generate_term_sheets(300, SETTLE, seed=9)]
+    ys = np.random.default_rng(2).uniform(0.0, 0.12, len(cbs))
+    batch = B.BondBatch.from_compiled(cbs)
+    vec = B.dirty_prices(batch, ys)
+    assert np.max(np.abs(vec - np.array([dirty_price(cb, y) for cb, y in zip(cbs, ys)]))) < 1e-9
+    px = vec - batch.unsort(batch.ai)
+    sol = B.solve_ytm_batch(batch, px)
+    assert np.max(np.abs(sol - ys)) < 1e-6

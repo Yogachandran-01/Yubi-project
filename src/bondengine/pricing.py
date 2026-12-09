@@ -1,5 +1,6 @@
-"""Scalar reference pricer (street convention, periodic compounding at the coupon
-frequency):  P_dirty(y) = sum_j CF_j * (1 + y/f)^-(w + j),  clean = dirty - accrued."""
+"""Scalar reference pricer (periodic compounding at the coupon frequency):
+P_dirty(y) = sum_j CF_j * (1 + y/f)^-e_j, clean = dirty - accrued; e_j = w + j (street)
+or the accumulated day-count exponent (see compiled.compile_bond)."""
 from __future__ import annotations
 
 import math
@@ -31,7 +32,7 @@ def _check(cb: CompiledBond, y: float) -> float:
 
 def dirty_price(cb: CompiledBond, y: float) -> float:
     lx = math.log(_check(cb, y))
-    return sum(c * math.exp(-(cb.w + j) * lx) for j, c in enumerate(cb.cf))
+    return sum(c * math.exp(-e * lx) for e, c in zip(cb.e, cb.cf))
 
 
 def clean_price(cb: CompiledBond, y: float) -> float:
@@ -43,8 +44,7 @@ def _p_dp_d2p(cb: CompiledBond, y: float):
     x = _check(cb, y)
     lx = math.log(x)
     p = dp = d2p = 0.0
-    for j, c in enumerate(cb.cf):
-        e = cb.w + j
+    for e, c in zip(cb.e, cb.cf):
         t = c * math.exp(-e * lx)
         p += t
         dp -= t * e / (x * f)

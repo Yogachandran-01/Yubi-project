@@ -16,14 +16,15 @@ from . import batch as B
 from .compiled import compile_bond
 from .curve import bootstrap_par_curve, z_spread
 from .io import load_bonds, load_curve
+from .validate import format_report
 from .pricing import clean_price, risk, solve_ytm
 
 DEFAULT_SETTLE = date(2026, 12, 7)
 
 
-def _price_universe(sheets, prices, settle):
+def _price_universe(sheets, prices, settle, discounting="street"):
     t0 = time.perf_counter()
-    cbs = [compile_bond(ts, settle) for ts in sheets]
+    cbs = [compile_bond(ts, settle, discounting=discounting) for ts in sheets]
     t_compile = time.perf_counter() - t0
     batch = B.BondBatch.from_compiled(cbs)
     t0 = time.perf_counter()
@@ -36,7 +37,7 @@ def _price_universe(sheets, prices, settle):
 def cmd_price(args):
     settle = date.fromisoformat(args.settle)
     sheets, prices = load_bonds(args.input)
-    cbs, batch, ytm, rt, _, _ = _price_universe(sheets, prices, settle)
+    cbs, batch, ytm, rt, _, _ = _price_universe(sheets, prices, settle, args.discounting)
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     cols = ["clean", "dirty", "ai", "mod_duration", "mac_duration", "convexity", "dv01", "elasticity"]
     with open(args.output, "w", newline="") as fh:
@@ -50,7 +51,7 @@ def cmd_price(args):
 def cmd_demo(args):
     settle = date.fromisoformat(args.settle)
     sheets, prices = load_bonds(args.input)
-    cbs, batch, ytm, rt, t_compile, t_solve = _price_universe(sheets, prices, settle)
+    cbs, batch, ytm, rt, t_compile, t_solve = _price_universe(sheets, prices, settle, args.discounting)
     n = len(cbs)
     print(f"[1] {n} bonds compiled in {t_compile:.2f}s; batch YTM solve {t_solve*1e3:.1f} ms "
           f"({n/t_solve:,.0f} solves/s)")
@@ -83,7 +84,8 @@ def cmd_demo(args):
           f"{time.perf_counter()-t0:.2f}s (median {np.median(zs)*1e4:.1f} bp)")
 
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
-    cmd_price(argparse.Namespace(input=args.input, settle=args.settle, output=args.output))
+    cmd_price(argparse.Namespace(input=args.input, settle=args.settle, output=args.output,
+                                 discounting=args.discounting))
 
 
 def _latency_percentiles(cbs, ys, reps=1):
@@ -95,6 +97,50 @@ def _latency_percentiles(cbs, ys, reps=1):
     lat.sort()
     q = lambda p: lat[min(len(lat) - 1, int(p * len(lat)))]
     return q(0.50), q(0.95), q(0.99)
+
+
+def cmd_validate(args):
+    print(f"Validation against QuantLib reference ({args.golden})")
+    for mode in ("daycount", "street"):
+        print(format_report(args.golden, mode))
+        print()
+
+
+def cmd_demand(args):
+    from .demand import analyze, generate_order_book
+    settle = date.fromisoformat(args.settle)
+    sheets, prices = load_bonds(args.input)
+    if args.isin:
+        i = next(k for k, t in enumerate(sheets) if t.isin == args.isin)
+    elif args.index is not None:
+        i = args.index
+    else:                                   # default: first bond with >= 8y left, priced near par
+        i = next((k for k, t in enumerate(sheets)
+                  if (t.maturity - settle).days > 8 * 365 and 92 < prices[k] < 108), 0)
+    cb = compile_bond(sheets[i], settle, discounting=args.discounting)
+    ytm = solve_ytm(cb, prices[i])
+    book = generate_order_book(cb, prices[i], eta=args.eta, seed=args.seed)
+    a = analyze(cb, book, issue_size=args.issue_size)
+    print(f"[demand] {cb.isin}: market clean {prices[i]:.4f}, YTM {ytm*100:.4f}%, {len(book)} bids "
+          f"(synthetic book, true elasticity {-args.eta})")
+    print(f"  fitted demand elasticity  {a.fit.elasticity:+.3f}  (std err {a.fit.std_err:.3f}, R2 {a.fit.r2:.4f})")
+    q1, med, q3 = np.percentile(a.curve.arc_elasticity, [25, 50, 75])
+    print(f"  arc elasticities (local)  median {med:+.2f}  IQR [{q1:+.2f}, {q3:+.2f}]  (noisy between adjacent levels)")
+    print(f"  proceeds-max price        {a.max_proceeds_price:.4f}  (proceeds {a.max_proceeds:,.1f} per 100 face units)")
+    print(f"  bid-to-cover              {a.bid_to_cover:.2f}x on issue size {args.issue_size:,.0f}")
+    if a.clearing_price is not None:
+        print(f"  clearing price {a.clearing_price:.4f} => cut-off yield {a.clearing_yield*100:.4f}%")
+    else:
+        print("  book undersubscribed: no price clears the issue")
+    print(f"  +10% demand needs ~{a.yield_bp_for_10pct_more_demand:.1f} bp more yield")
+    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
+    with open(args.output, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["clean_price", "cumulative_demand", "arc_elasticity_to_next_level"])
+        for k, (pr, qq) in enumerate(zip(a.curve.prices, a.curve.quantity)):
+            w.writerow([f"{pr:.6f}", f"{qq:.6f}",
+                        f"{a.curve.arc_elasticity[k]:.6f}" if k < len(a.curve.arc_elasticity) else ""])
+    print(f"  wrote demand curve -> {args.output}")
 
 
 def cmd_bench(args):
@@ -173,12 +219,28 @@ def main(argv=None):
     d.add_argument("--settle", default=DEFAULT_SETTLE.isoformat())
     d.add_argument("--output", default="out/results.csv")
     d.add_argument("--zspread-n", type=int, default=300)
+    d.add_argument("--discounting", choices=["street", "daycount"], default="street")
     d.set_defaults(fn=cmd_demo)
     p = sub.add_parser("price")
     p.add_argument("--input", required=True)
     p.add_argument("--settle", default=DEFAULT_SETTLE.isoformat())
     p.add_argument("--output", default="out/results.csv")
+    p.add_argument("--discounting", choices=["street", "daycount"], default="street")
     p.set_defaults(fn=cmd_price)
+    dm = sub.add_parser("demand", help="price elasticity of demand from an order book")
+    dm.add_argument("--input", default="data/sample_bonds.csv")
+    dm.add_argument("--settle", default=DEFAULT_SETTLE.isoformat())
+    dm.add_argument("--index", type=int, default=None)
+    dm.add_argument("--isin", default=None)
+    dm.add_argument("--eta", type=float, default=8.0, help="true elasticity of the synthetic book")
+    dm.add_argument("--issue-size", type=float, default=1000.0)
+    dm.add_argument("--seed", type=int, default=0)
+    dm.add_argument("--output", default="out/demand_curve.csv")
+    dm.add_argument("--discounting", choices=["street", "daycount"], default="street")
+    dm.set_defaults(fn=cmd_demand)
+    v = sub.add_parser("validate", help="compare against the committed QuantLib reference values")
+    v.add_argument("--golden", default="data/golden_quantlib.csv")
+    v.set_defaults(fn=cmd_validate)
     b = sub.add_parser("bench")
     b.add_argument("--settle", default=DEFAULT_SETTLE.isoformat())
     b.add_argument("--bonds", type=int, default=20_000)

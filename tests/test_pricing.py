@@ -143,10 +143,33 @@ def test_par_bond_at_coupon_date_prices_at_100(ts, data):
 
 # ---------------- exact parity with a 60-digit Decimal reference --------------
 @settings(max_examples=100, deadline=None)
-@given(compiled_bonds(), st.floats(-0.01, 0.25))
-def test_float_engine_matches_decimal_reference(case, y):
-    _, _, cb = case
+@given(compiled_bonds(), st.floats(-0.01, 0.25), st.sampled_from(["street", "daycount"]))
+def test_float_engine_matches_decimal_reference(case, y, mode):
+    ts, settle, _ = case
+    cb = compile_bond(ts, settle, discounting=mode)
     getcontext().prec = 60
     x = Decimal(1) + Decimal(y) / cb.freq
-    ref = sum(Decimal(c) * x ** (-(Decimal(cb.w) + j)) for j, c in enumerate(cb.cf))
+    ref = sum(Decimal(c) * x ** (-Decimal(e)) for e, c in zip(cb.e, cb.cf))
     assert abs(Decimal(dirty_price(cb, y)) - ref) < Decimal("1e-9")
+
+
+@settings(max_examples=100, deadline=None)
+@given(compiled_bonds(), st.floats(-0.02, 0.30))
+def test_daycount_mode_roundtrip_and_monotone(case, y):
+    ts, settle, _ = case
+    cb = compile_bond(ts, settle, discounting="daycount")
+    assert dirty_price(cb, y) > dirty_price(cb, y + 1e-4)
+    px = clean_price(cb, y)
+    assume(px > 1e-6)
+    assert clean_price(cb, solve_ytm(cb, px)) == pytest.approx(px, abs=1e-8)
+
+
+def test_both_conventions_agree_for_icma_and_differ_for_act360():
+    icma = TermSheet("I", 0.05, 2, D(2020, 1, 15), D(2032, 1, 15), DayCount.ACT_ACT_ICMA)
+    a360 = TermSheet("A", 0.05, 2, D(2020, 1, 15), D(2032, 1, 15), DayCount.ACT_360)
+    s = D(2026, 12, 7)
+    p = lambda t, m: clean_price(compile_bond(t, s, discounting=m), 0.06)
+    assert p(icma, "street") == pytest.approx(p(icma, "daycount"), abs=1e-10)
+    assert abs(p(a360, "street") - p(a360, "daycount")) > 0.05
+    with pytest.raises(ValueError):
+        compile_bond(icma, s, discounting="bogus")

@@ -4,5 +4,5 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
-# End-to-end on the sample data: demo (price/YTM/risk/curve/z-spread) + throughput benchmark
-CMD ["sh", "-c", "python -m bondengine demo && python -m bondengine bench"]
+# End-to-end on the sample data: demo, QuantLib validation, demand elasticity, throughput benchmark
+CMD ["sh", "-c", "python -m bondengine demo && python -m bondengine validate && python -m bondengine demand && python -m bondengine bench"]
